@@ -22,4 +22,4 @@
 
 卡片正文是终端画面的**实时截图（图片）**，不是文本渲染。CLI 主动发的消息（通过 `botmux send`）则是独立的富文本 / 图文消息，可带图片、文件、@mention；需要完全自定义展示时也可以用 `--card-file` / `--card-json` 发送原始 interactive 卡片 JSON。
 
-> ⚠️ 原始卡片**只允许纯展示 + open_url 跳转按钮**：任何会触发回调的控件——回调按钮（带 `value`）、下拉 / 人员选择、日期时间选择、输入框、表单提交——都会被拒绝。这是防止自定义卡片伪造交互回调。
+> ⚠️ 原始卡片默认**只允许纯展示 + open_url 跳转按钮**。host 回调（`action` / `key` / `root_id`）、下拉 / 人员选择、日期时间选择、输入框、表单提交仍会被拒绝。唯一例外是恰好两键的插件回调 `{ "plugin", "cmd" }`（例如 `{ "plugin": "multica-bridge", "cmd": "analyze" }`），点击后转发到该插件 loopback，不进入 close/restart/ask。

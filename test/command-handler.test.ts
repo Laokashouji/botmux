@@ -1126,6 +1126,7 @@ describe('PASSTHROUGH_COMMANDS set', () => {
     for (const cmd of ['/compact', '/model', '/clear', '/plugin', '/usage', '/context', '/cost', '/mcp', '/diff', '/btw', '/effort']) {
       expect(PASSTHROUGH_COMMANDS.has(cmd), `Expected PASSTHROUGH_COMMANDS to contain ${cmd}`).toBe(true);
     }
+    expect(PASSTHROUGH_COMMANDS.has('/new'), 'Feishu /new is a project-area command, not Claude /new').toBe(false);
   });
 
   it('every passthrough command is a slash command and unique', () => {
