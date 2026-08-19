@@ -15,6 +15,7 @@ import { logger } from '../../utils/logger.js';
 import { BoundedMap } from '../../utils/bounded-map.js';
 import { serializeByAnchor } from '../../utils/anchor-serializer.js';
 import { parseForceTopicInvocation } from '../../core/command-handler.js';
+import { SLASH_COMMAND_SHAPE } from '../../core/passthrough-commands.js';
 import { shouldAutoStartOnNewTopic } from '../../core/auto-start.js';
 import { resolveNonsupportMessage, stripLeadingMentions, mentionOpenId, mentionAppId, extractMentionIdentities, messageMentionsBot, type MentionIdentity } from './message-parser.js';
 import { recordObservedBots, listObservedBots } from '../../services/observed-bots-store.js';
@@ -687,6 +688,8 @@ function cardActionKey(larkAppId: string, data: any): string {
     messageId: cardActionMessageId(data),
     operator: data?.operator?.open_id,
     action: value?.action ?? action?.option ?? action?.tag,
+    plugin: value?.plugin,
+    cmd: value?.cmd,
     // Feedback primary/reason buttons share an action name. Include their
     // semantic target so a rapid change of choice is not mistaken for a
     // duplicate in-flight click on the previous button.
@@ -1601,6 +1604,10 @@ export interface AskCustomReplyCandidate {
  *    promptContent 后 fall-through，cmdContent 仍是字面量，被吞掉 grill 就永远
  *    不启动。
  *  - 没有 senderOpenId / chatId 时不吞：答复权限与 ask 归属都无从判定。
+ *  - 能被项目区命令表认出来的纯文本不当答案。至少包括 `/list` `/where`
+ *    `/new` `/new-area` `/checkout` `/analyze`；实现上凡是第一个 token 符合
+ *    {@link SLASH_COMMAND_SHAPE} 的斜杠都不吞。已注册的 daemon / passthrough
+ *    斜杠快路在本谓词之前就已经 return，行为不变。
  *
  * 抽成导出谓词（而非把条件内联进 daemon）的意义与 {@link evaluateAskAnswerTalk}
  * 一致：让**判据本身**能被回归测试直接咬住。拦截命中后的鉴权仍在 broker 内由
@@ -1618,6 +1625,8 @@ export function askCustomReplyCandidate(input: {
   if (input.resourceCount > 0) return undefined;
   const text = input.cmdContent.trim();
   if (!text) return undefined;
+  const firstToken = text.split(/\s+/, 1)[0]?.toLowerCase() ?? '';
+  if (SLASH_COMMAND_SHAPE.test(firstToken)) return undefined;
   return { senderOpenId: input.senderOpenId, chatId: input.chatId, text };
 }
 

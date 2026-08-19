@@ -1,5 +1,6 @@
 import { extname } from 'node:path';
 import type { ManagedHookOrigin } from '../services/hook-runner.js';
+import { hasPluginCardCallbackBehavior, isPluginCardCallbackValue } from '../core/plugin-card-callback.js';
 
 export type SendMessageFn = (
   larkAppId: string,
@@ -258,7 +259,11 @@ function findDisallowedCardCallback(value: unknown, path = 'card'): string | nul
 
   // v2 `behaviors:[{type:'callback'}]` fires a server-side card.action.trigger
   // callback. open_url behaviors are display/jump only and stay allowed.
-  if (value.type === 'callback') return `${path}.type`;
+  // Exception: a plugin-namespaced value `{ plugin, cmd }` is the one
+  // callback shape custom cards may ship — host actions stay rejected.
+  if (value.type === 'callback' && !isPluginCardCallbackValue(value.value)) {
+    return `${path}.type`;
+  }
   // Form submit/reset buttons ALSO fire card.action.trigger (delivering
   // form_value to the handler). Feishu marks them with real schema fields —
   // v2 `form_action_type:'submit'|'reset'`, v1 `action_type:'form_submit'|
@@ -272,15 +277,15 @@ function findDisallowedCardCallback(value: unknown, path = 'card'): string | nul
     // Interactive input controls (dropdowns/pickers/inputs/image-select) — reject
     // by tag even without a `value` payload; interacting still fires a callback.
     if (CALLBACK_CONTROL_TAGS.has(value.tag)) return `${path}.tag(${value.tag})`;
-    // A button is allowed only as an open_url jump with NO own `value` payload.
-    // `value` may be a plain string OR object (both round-trip a callback), so
-    // reject on presence, not shape. A plain button (no open_url) also fires a
-    // callback — reject. NOTE: only card ELEMENTS (nodes with a `tag`) are judged
-    // this way, so free-form chart_spec data like `{tag:'x', value:{…}}` isn't
-    // misread as a control.
+    // A button is allowed as an open_url jump with NO own `value` payload, or
+    // as a plugin-namespaced callback (`{ plugin, cmd }`). Everything else
+    // (plain buttons, host `action`/`key`/`root_id`) still fires a callback
+    // into botmux handlers and is rejected.
     if (value.tag === 'button') {
-      if ('value' in value && value.value !== undefined) return `${path}.value`;
-      if (!isOpenUrlButton(value)) return `${path}.tag(button)`;
+      if (!hasPluginCardCallbackBehavior(value)) {
+        if ('value' in value && value.value !== undefined) return `${path}.value`;
+        if (!isOpenUrlButton(value)) return `${path}.tag(button)`;
+      }
     }
   }
   // Belt: reserved botmux routing discriminators anywhere (defence in depth —
@@ -305,10 +310,12 @@ function findDisallowedCardCallback(value: unknown, path = 'card'): string | nul
  *   - webhook/openapi-style wrapper: {"msg_type":"interactive","card":{...}}
  *   - wrapper with string/object content: {"msg_type":"interactive","content":"{...}"}
  *
- * Deliberately rejects callback actions. botmux owns a broad card-action
- * namespace (close/restart/ask/relay/dashboard/etc.); arbitrary callbacks from
- * a CLI-created card would be routed through those handlers with host-side
- * privileges after a user clicks. Display cards and open-url buttons still work.
+ * Rejects host callback actions. botmux owns a broad card-action namespace
+ * (close/restart/ask/relay/dashboard/etc.); arbitrary callbacks from a
+ * CLI-created card would be routed through those handlers with host-side
+ * privileges after a user clicks. The one exception is a plugin-namespaced
+ * `{ plugin, cmd }` button, which the host forwards to that plugin's loopback
+ * command entry. Display cards and open-url buttons still work.
  */
 export function normalizeInteractiveCardInput(raw: string): NormalizedInteractiveCardResult {
   if (!raw.trim()) return { ok: false, error: '自定义卡片 JSON 不能为空' };

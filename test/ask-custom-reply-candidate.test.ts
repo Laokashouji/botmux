@@ -88,4 +88,19 @@ describe('askCustomReplyCandidate — 待答 ask 的自定义回复拦截判据'
     expect(candidateFor({ senderOpenId: undefined })).toBeUndefined();
     expect(candidateFor({ chatId: undefined })).toBeUndefined();
   });
+
+  it('项目区斜杠不当自定义答复：/list /where /new /new-area /checkout /analyze', () => {
+    for (const cmd of ['/list', '/where', '/new', '/new-area 鹏锐', '/checkout 2', '/analyze']) {
+      expect(candidateFor({ cmdContent: cmd }), cmd).toBeUndefined();
+    }
+  });
+
+  it('其它符合斜杠形状的纯文本也不当自定义答复，避免 pending ask 吞掉命令', () => {
+    expect(candidateFor({ cmdContent: '/overview' })).toBeUndefined();
+    expect(candidateFor({ cmdContent: '/board' })).toBeUndefined();
+  });
+
+  it('非斜杠的归档文字仍被接纳', () => {
+    expect(candidateFor({ cmdContent: '确认归档 ATLAS-30' })?.text).toBe('确认归档 ATLAS-30');
+  });
 });

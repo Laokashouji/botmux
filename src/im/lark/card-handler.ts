@@ -8,7 +8,7 @@ import { basename as pathBasename, dirname, join } from 'node:path';
 import { config } from '../../config.js';
 import { getBot, getAllBots, getOwnerOpenId } from '../../bot-registry.js';
 import { canOperate, canTalk } from './event-dispatcher.js';
-import { updateMessage, deleteMessage, replyMessage, sendMessage, sendUserMessage, sendEphemeralCard, getMessageDetail, isHumanOpenId, resolveUserUnionId as defaultResolveUserUnionId } from './client.js';
+import { updateMessage, deleteMessage, replyMessage, sendMessage, sendUserMessage, sendEphemeralCard, getMessageDetail, getMessageChatId, getCachedChatMode, getChatMode, isHumanOpenId, resolveUserUnionId as defaultResolveUserUnionId } from './client.js';
 import { buildSessionCard, buildStreamingCard, buildTuiPromptCard, buildTuiPromptProcessingCard, buildGrantResultCard, getCliDisplayName, truncateContent, buildConfigCard, buildConfigQuotaCard, buildConfigTextCard, CONFIG_UNSET, buildRepoSelectCard } from './card-builder.js';
 import { codexServiceTierBadge } from '../../services/codex-service-tier.js';
 import {
@@ -86,6 +86,11 @@ import { createCliAdapterSync } from '../../adapters/cli/registry.js';
 import { buildClosedSessionCard } from '../../core/closed-session-card.js';
 import { ttadkConfigModelChoices } from '../../setup/cli-selection.js';
 import { logger } from '../../utils/logger.js';
+import {
+  dispatchPluginCardCallback,
+  parsePluginCardCallbackValue,
+  type PluginCardCallbackDispatchDeps,
+} from '../../core/plugin-card-callback.js';
 import * as sessionStore from '../../services/session-store.js';
 import { loadFrozenCards, saveFrozenCards } from '../../services/frozen-card-store.js';
 import { forkWorker, sendWorkerInput, sendWorkerSessionInput, killWorker, closeSession as closeWorkerPoolSession, teardownAuthoritativePersistentBackingBeforeClose, scheduleCardPatch, parkStreamCard, clearUsageLimitState, cardUsageLimit, writableTerminalLinkFor, workerHasInitialized, sessionSupportsWebTerminal, readableTerminalUrlFor, resolvePrivateCardAudience, deliverWriteLinkCard, deliverEphemeralOrReply, CARD_POSTING_SENTINEL, requestSessionRestart, isSessionTransferring, getDaemonStreamingCardUsageSnapshot, withActiveSessionKeyLock, type WorkerSessionReplyOptions } from '../../core/worker-pool.js';
@@ -143,6 +148,8 @@ export interface CardHandlerDeps {
   codexNotifierCardAction?: (data: CardActionData, larkAppId: string) => Promise<any>;
   /** 授权成功后重放之前被拦截的消息，让用户无需再 @ 一遍。 */
   replayGrantedMessage?: (data: any, larkAppId: string) => void;
+  /** Tests inject a fake loopback dispatcher. Production omits this. */
+  pluginCardCallback?: PluginCardCallbackDispatchDeps;
 }
 
 /**
@@ -172,8 +179,9 @@ export interface CardActionData {
     options?: unknown;
     form_value?: Record<string, unknown>;  // V2 form input values
   };
-  context?: { open_message_id?: string };
+  context?: { open_message_id?: string; open_chat_id?: string };
   open_message_id?: string;
+  open_chat_id?: string;
 }
 
 /** Resolved operator identity returned by `resolveCardOperatorUnionId`. */
@@ -969,6 +977,86 @@ async function cardReplyOptions(
   }
 }
 
+function findSessionForPluginCallback(
+  activeSessions: Map<string, DaemonSession>,
+  larkAppId: string,
+  chatId: string,
+): DaemonSession | undefined {
+  const chatScoped = activeSessions.get(sessionKey(chatId, larkAppId));
+  if (chatScoped && chatScoped.larkAppId === larkAppId && chatScoped.chatId === chatId) {
+    return chatScoped;
+  }
+  let best: DaemonSession | undefined;
+  for (const ds of activeSessions.values()) {
+    if (ds.larkAppId !== larkAppId || ds.chatId !== chatId) continue;
+    if (ds.session.vcMeetingReceiver) continue;
+    if (!best || ds.lastMessageAt > best.lastMessageAt) best = ds;
+  }
+  return best;
+}
+
+async function resolvePluginCallbackChatType(
+  larkAppId: string,
+  chatId: string,
+  ds: DaemonSession | undefined,
+): Promise<'group' | 'p2p' | undefined> {
+  if (ds?.chatType === 'p2p' || ds?.chatType === 'group') return ds.chatType;
+  const cached = getCachedChatMode(larkAppId, chatId);
+  if (cached === 'p2p') return 'p2p';
+  if (cached === 'group' || cached === 'topic') return 'group';
+  try {
+    const mode = await getChatMode(larkAppId, chatId);
+    if (mode === 'p2p') return 'p2p';
+    if (mode === 'group' || mode === 'topic') return 'group';
+  } catch (err) {
+    logger.debug(`plugin card callback chat mode probe failed: ${err}`);
+  }
+  return undefined;
+}
+
+async function handlePluginCardCallback(
+  data: CardActionData,
+  deps: CardHandlerDeps,
+  larkAppId: string,
+  operatorOpenId: string,
+  value: Record<string, string>,
+  cardMessageId: string | undefined,
+): Promise<any> {
+  const parsed = parsePluginCardCallbackValue(value);
+  if (!parsed) return undefined;
+
+  let chatId = data.context?.open_chat_id?.trim() || data.open_chat_id?.trim() || '';
+  if (!chatId && cardMessageId) {
+    chatId = (await getMessageChatId(larkAppId, cardMessageId)) ?? '';
+  }
+  const ds = chatId ? findSessionForPluginCallback(deps.activeSessions, larkAppId, chatId) : undefined;
+  const resolvedChatId = ds?.chatId || chatId;
+  const chatType = resolvedChatId
+    ? await resolvePluginCallbackChatType(larkAppId, resolvedChatId, ds)
+    : undefined;
+  if (!canTalk(larkAppId, resolvedChatId || undefined, operatorOpenId, undefined, undefined, chatType)) {
+    logger.info(`plugin card callback blocked (canTalk) plugin=${parsed.plugin} cmd=${parsed.cmd} op=${operatorOpenId}`);
+    return { toast: { type: 'warning', content: '没有对话权限' } };
+  }
+  if (!ds) {
+    return { toast: { type: 'error', content: '当前没有活跃会话，请先发一条消息' } };
+  }
+  const messageId = cardMessageId?.trim() || ds.session.rootMessageId;
+  const result = await dispatchPluginCardCallback({
+    plugin: parsed.plugin,
+    cmd: parsed.cmd,
+    sessionId: ds.session.sessionId,
+    chatId: ds.chatId,
+    messageId,
+  }, deps.pluginCardCallback);
+  if (!result.ok) {
+    logger.info(`plugin card callback failed plugin=${parsed.plugin} cmd=${parsed.cmd} error=${result.error}`);
+    return { toast: { type: 'error', content: '插件未响应，请改用斜杠命令' } };
+  }
+  logger.info(`plugin card callback forwarded plugin=${parsed.plugin} cmd=${parsed.cmd} routed=${result.routed ?? '?'}`);
+  return { toast: { type: 'success', content: '已提交' } };
+}
+
 export async function handleCardAction(data: CardActionData, deps: CardHandlerDeps, larkAppId?: string): Promise<any> {
   const { activeSessions, lastRepoScan } = deps;
   // turnId is forwarded only when the caller actually has a turn anchor
@@ -992,6 +1080,12 @@ export async function handleCardAction(data: CardActionData, deps: CardHandlerDe
   // Use the receiving bot's allowedUsers — the operator open_id in card actions
   // is scoped to the app that received the callback.
   const operatorOpenId = data?.operator?.open_id;
+  // Plugin-namespaced callbacks (`{ plugin, cmd }`) must run before host
+  // handlers so a custom card cannot smuggle close/restart/dashboard actions.
+  // Auth is canTalk only — never canOperate, never registerAsk.
+  if (larkAppId && operatorOpenId && parsePluginCardCallbackValue(value)) {
+    return await handlePluginCardCallback(data, deps, larkAppId, operatorOpenId, value!, cardMessageId);
+  }
   // ─── 机器过载告警卡动作（overload_clean_stopped / overload_suspend_idle / noop）──
   // 不绑 session。owner 强闸门 + nonce 一次性核销（每按钮各一次，防重复点/超时重投/旧卡）。
   // 点完不替换成死卡：重建同一张卡，把点过的按钮标 done+数量并 disabled，另一个仍可点。

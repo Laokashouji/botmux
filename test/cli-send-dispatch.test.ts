@@ -454,6 +454,55 @@ describe('normalizeInteractiveCardInput', () => {
     expect(res.ok).toBe(false);
   });
 
+  it('allows a plugin-namespaced callback button {plugin,cmd}', () => {
+    const v1 = normalizeInteractiveCardInput(JSON.stringify({
+      schema: '2.0',
+      body: {
+        elements: [{
+          tag: 'button',
+          text: { tag: 'plain_text', content: '分析资料' },
+          value: { plugin: 'multica-bridge', cmd: 'analyze' },
+        }],
+      },
+    }));
+    expect(v1.ok).toBe(true);
+
+    const v2 = normalizeInteractiveCardInput(JSON.stringify({
+      schema: '2.0',
+      body: {
+        elements: [{
+          tag: 'button',
+          text: { tag: 'plain_text', content: '分析资料' },
+          behaviors: [{ type: 'callback', value: { plugin: 'multica-bridge', cmd: 'analyze' } }],
+        }],
+      },
+    }));
+    expect(v2.ok).toBe(true);
+  });
+
+  it('still rejects host callbacks and unprefixed button values', () => {
+    const host = normalizeInteractiveCardInput(JSON.stringify({
+      schema: '2.0',
+      body: {
+        elements: [{
+          tag: 'button',
+          text: { tag: 'plain_text', content: 'close' },
+          behaviors: [{ type: 'callback', value: { action: 'close', root_id: 'om_root' } }],
+        }],
+      },
+    }));
+    expect(host.ok).toBe(false);
+
+    const mixed = normalizeInteractiveCardInput(JSON.stringify({
+      elements: [{
+        tag: 'button',
+        text: { tag: 'plain_text', content: 'x' },
+        value: { plugin: 'multica-bridge', cmd: 'analyze', action: 'close' },
+      }],
+    }));
+    expect(mixed.ok).toBe(false);
+  });
+
   it('still accepts pure display cards: open_url buttons, images, columns, charts with tagged/nested value data', () => {
     const display = normalizeInteractiveCardInput(JSON.stringify({
       schema: '2.0',

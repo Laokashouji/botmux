@@ -21,7 +21,10 @@ export const DAEMON_COMMANDS = new Set(['/close', '/restart', '/status', '/help'
  */
 export const PASSTHROUGH_COMMANDS = new Set([
   '/compact', '/model', '/clear', '/plugin', '/usage',
-  '/new',
+  // Feishu `/new <name>` is a project-area command for the installed
+  // `multica-bridge` plugin. Keep it out of this set so it is ordinary
+  // prompt text (skill → handle-current → loopback `/v1/commands`) instead
+  // of Claude Code's `/new`.
   // 只读 / 低副作用，飞书卡片里能直接吐文本：
   '/context', '/cost', '/mcp', '/diff',
   '/code-review', '/security-review', '/review',

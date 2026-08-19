@@ -22,4 +22,4 @@ To stop or correct it mid-turn, **don't wait for it to finish**: in screenshot m
 
 The card body is a **live screenshot (image)** of the terminal, not text rendering. Messages the CLI proactively sends (via `botmux send`) are separate rich-text / image-and-text messages that can carry images, files, and @mentions; for fully custom display, `--card-file` / `--card-json` can send raw interactive card JSON.
 
-> ⚠️ Raw cards allow **display-only elements + open_url buttons only**: any callback-firing control — callback buttons (with a `value`), dropdown / person selects, date-time pickers, inputs, form submits — is rejected. This prevents custom cards from forging interactive callbacks.
+> ⚠️ Raw cards default to **display-only elements + open_url buttons**. Host callbacks (`action` / `key` / `root_id`), dropdown / person selects, date-time pickers, inputs, and form submits are still rejected. The one exception is an exact two-key plugin callback `{ "plugin", "cmd" }` (for example `{ "plugin": "multica-bridge", "cmd": "analyze" }`), which the host forwards to that plugin's loopback and never into close/restart/ask.
